@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import dumpSession, { INCOGNITO_ENTRY, deleteSessionFile } from "../extensions/dump-session.ts";
+import dumpSession, { INCOGNITO_ENTRY, deleteSessionFile, restartFile } from "../extensions/dump-session.ts";
 
 type Cmd = { description?: string; handler: (args: string, ctx: any) => Promise<void> };
 type Handler = (event: any, ctx: any) => Promise<void> | void;
@@ -43,6 +43,7 @@ function makeCtx(
 ) {
 	const notices: Array<{ message: string; type?: string }> = [];
 	const statuses = new Map<string, string | undefined>();
+	const calls = { shutdown: 0 };
 	return {
 		hasUI: opts.hasUI ?? true,
 		sessionManager: {
@@ -54,8 +55,12 @@ function makeCtx(
 			setStatus: (key: string, text: string | undefined) => statuses.set(key, text),
 		},
 		newSession: opts.newSession ?? (async () => ({ cancelled: false })),
+		shutdown: () => {
+			calls.shutdown++;
+		},
 		notices,
 		statuses,
+		calls,
 	};
 }
 
@@ -186,6 +191,81 @@ test("/dump in headless mode (hasUI=false) still deletes, silently", async () =>
 	assert.ok(!existsSync(file));
 	assert.equal(newCtx.notices.length, 0);
 	assert.equal(ctx.notices.length, 0);
+});
+
+// ---------------------------------------------------------------- /dump under a restarting launcher
+
+/** Run fn with the launcher's variables set as if the launcher were this process's parent. */
+async function underLauncher(restart: string, fn: () => Promise<void>) {
+	const saved = { file: process.env.PI_RESTART_FILE, pid: process.env.PI_LAUNCHER_PID };
+	process.env.PI_RESTART_FILE = restart;
+	process.env.PI_LAUNCHER_PID = String(process.ppid);
+	try {
+		await fn();
+	} finally {
+		for (const [key, value] of [
+			["PI_RESTART_FILE", saved.file],
+			["PI_LAUNCHER_PID", saved.pid],
+		] as const) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+}
+
+test("restartFile: only when the launcher that set the variables is the parent", () => {
+	assert.equal(restartFile({}, 42), undefined, "no launcher");
+	assert.equal(restartFile({ PI_RESTART_FILE: "/tmp/r", PI_LAUNCHER_PID: "41" }, 42), undefined, "inherited by a nested pi");
+	assert.equal(restartFile({ PI_LAUNCHER_PID: "42" }, 42), undefined, "no file offered");
+	assert.equal(restartFile({ PI_RESTART_FILE: "/tmp/r", PI_LAUNCHER_PID: "42" }, 42), "/tmp/r");
+});
+
+test("/dump under a launcher: creates the restart file, shuts down, and erases the session on shutdown", async () => {
+	const { commands, handlers } = load();
+	const file = tempSessionFile();
+	const restart = join(mkdtempSync(join(tmpdir(), "dump-session-launcher-")), "restart");
+	let newSessionCalled = false;
+	const ctx = makeCtx({
+		file,
+		newSession: async () => {
+			newSessionCalled = true;
+			return { cancelled: false };
+		},
+	});
+
+	await underLauncher(restart, () => commands.get("dump")!.handler("", ctx));
+	assert.ok(existsSync(restart), "the launcher must find its restart file after pi exits");
+	assert.equal(ctx.calls.shutdown, 1);
+	assert.equal(newSessionCalled, false, "an in-process switch would keep the old modules loaded");
+	assert.ok(existsSync(file), "must not delete while the session is still live");
+
+	await handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, ctx);
+	assert.ok(!existsSync(file), "the dumped session must be erased on shutdown");
+});
+
+test("/dump under a launcher whose restart file cannot be written: warns and switches in process", async () => {
+	const { commands, handlers } = load();
+	const file = tempSessionFile();
+	const restart = join(tmpdir(), "dump-session-no-such-dir", "restart");
+	const newCtx = makeCtx();
+	const ctx = makeCtx({
+		file,
+		newSession: async (options) => {
+			await options?.withSession?.(newCtx);
+			return { cancelled: false };
+		},
+	});
+
+	await underLauncher(restart, () => commands.get("dump")!.handler("", ctx));
+	assert.equal(ctx.calls.shutdown, 0);
+	assert.equal(ctx.notices[0]?.type, "warning");
+	assert.ok(!existsSync(file), "the fallback /dump still erases the old session");
+	assert.equal(newCtx.notices[0]?.message, "Previous session erased from disk");
+
+	// The fallback must not leave a pending erase for the replacement session.
+	const replacement = tempSessionFile();
+	await handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, makeCtx({ file: replacement }));
+	assert.ok(existsSync(replacement));
 });
 
 // ---------------------------------------------------------------- /incognito
