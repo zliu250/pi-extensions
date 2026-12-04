@@ -24,7 +24,10 @@ const tuiDir = [
 	agentDir && join(agentDir, "node_modules", "@earendil-works", "pi-tui"),
 	findInstalled("@earendil-works", "pi-tui"),
 ].find((directory) => !!directory && existsSync(directory));
-const aiDir = agentDir && join(agentDir, "node_modules", "@earendil-works", "pi-ai");
+const aiDir = [
+	agentDir && join(agentDir, "node_modules", "@earendil-works", "pi-ai"),
+	findInstalled("@earendil-works", "pi-ai"),
+].find((directory) => !!directory && existsSync(directory));
 
 assert.ok(agentDir && existsSync(agentDir), "devDependency @earendil-works/pi-coding-agent must be installed (npm ci)");
 assert.ok(tuiDir, "@earendil-works/pi-tui not found under the installed pi-coding-agent");
