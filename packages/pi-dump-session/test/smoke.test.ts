@@ -11,6 +11,7 @@
 //      (/incognito skips "reload" and "fork").
 //   3. pi.appendEntry / CustomEntry shape (/incognito persistence).
 //   4. SessionManager.getSessionFile (the one file we delete).
+//   5. ExtensionContext.shutdown (/dump under a restarting launcher).
 //
 // Run with: npm test  (Node >= 22.19 for native TypeScript stripping)
 
@@ -45,6 +46,10 @@ test("smoke: documented extension APIs used by dump-session still exist", () => 
 	assert.ok(
 		/withSession\?\s*:\s*\(ctx: ReplacedSessionContext\)/.test(extensionTypes),
 		"newSession's withSession callback signature changed — /dump deletes inside it",
+	);
+	assert.ok(
+		extensionTypes.includes("shutdown(): void"),
+		"ExtensionContext.shutdown() disappeared — /dump's restart path depends on it",
 	);
 	assert.ok(
 		extensionTypes.includes('"quit" | "reload" | "new" | "resume" | "fork"'),

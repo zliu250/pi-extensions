@@ -2,7 +2,9 @@
 //
 //   /dump      -> like /new, but also deletes the abandoned session's .jsonl
 //                 file from disk. It disappears from /resume and is not
-//                 recoverable.
+//                 recoverable. Under a launcher that offers a restart file
+//                 (see restartFile), it restarts pi instead, so the new
+//                 session loads any pi or extension updated since start.
 //   /incognito -> toggle for the CURRENT session. While ON, the session file
 //                 is deleted from disk when the session ends (quit, /new,
 //                 /resume away). Like a private browser window: close it and
@@ -22,6 +24,10 @@
 // - If any extension cancels the switch (session_before_switch), nothing is
 //   deleted. On that path no replacement happened, so the pre-switch ctx is
 //   still valid and is used to report the cancellation.
+// - Restart path: Node never re-imports a loaded module, so only a new process
+//   picks up updates. /dump creates the launcher's restart file and calls
+//   ctx.shutdown(); session_shutdown deletes the file, and the launcher starts
+//   a fresh pi. A quit emits no session_before_switch, so nothing can cancel it.
 // - The /incognito flag is persisted with pi.appendEntry() and restored by
 //   scanning entries on session_start. In-memory state alone would be lost on
 //   /reload (extension runtimes are torn down and rebuilt) and on resume.
@@ -44,6 +50,22 @@ export const INCOGNITO_ENTRY = "dump-session:incognito";
 export type DeleteResult = "deleted" | "missing" | "failed";
 
 /**
+ * The launcher's restart file, or undefined when pi was not started by a
+ * launcher that restarts it. The launcher sets PI_RESTART_FILE and
+ * PI_LAUNCHER_PID; creating the file before pi exits makes it start a new pi.
+ * A pi started by another pi inherits both variables, so they only count when
+ * the launcher is this process's parent. Exported for tests.
+ */
+export function restartFile(
+	env: NodeJS.ProcessEnv = process.env,
+	parentPid: number = process.ppid,
+): string | undefined {
+	const file = env.PI_RESTART_FILE;
+	if (!file || env.PI_LAUNCHER_PID !== String(parentPid)) return undefined;
+	return file;
+}
+
+/**
  * Best-effort deletion of a session file. Exported for tests.
  * "missing" covers both "session was never persisted" and "already deleted".
  */
@@ -59,6 +81,8 @@ export function deleteSessionFile(file: string | undefined): DeleteResult {
 
 export default function dumpSession(pi: ExtensionAPI) {
 	let incognito = false;
+	// Set by /dump on the restart path: erase this session when pi shuts down.
+	let dumpOnShutdown = false;
 
 	const syncStatus = (ctx: ExtensionContext) => {
 		if (ctx.hasUI) ctx.ui.setStatus("incognito", incognito ? "incognito" : undefined);
@@ -80,6 +104,22 @@ export default function dumpSession(pi: ExtensionAPI) {
 	pi.registerCommand("dump", {
 		description: "Start a new session and erase the current one from disk (incognito /new)",
 		handler: async (_args, ctx) => {
+			const restart = restartFile();
+			if (restart) {
+				try {
+					fs.writeFileSync(restart, "");
+					dumpOnShutdown = true;
+					ctx.shutdown();
+					return;
+				} catch (error) {
+					if (ctx.hasUI) {
+						ctx.ui.notify(
+							`Could not request a restart (${(error as Error).message}); starting a new session without reloading pi`,
+							"warning",
+						);
+					}
+				}
+			}
 			// Plain string only: safe to carry across the session switch.
 			const oldFile = ctx.sessionManager.getSessionFile();
 			const result = await ctx.newSession({
@@ -120,6 +160,12 @@ export default function dumpSession(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", (event, ctx) => {
+		if (dumpOnShutdown) {
+			const file = ctx.sessionManager.getSessionFile();
+			// The TUI is already stopped here, so stderr is the only place left to report.
+			if (deleteSessionFile(file) === "failed") console.error(`pi-dump-session: could not delete ${file}`);
+			return;
+		}
 		if (!incognito) return;
 		// "reload": the same session continues afterwards.
 		// "fork": the forked session references this file as its parent.
