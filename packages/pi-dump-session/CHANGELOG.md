@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/zliu250/pi-extensions/compare/pi-dump-session@0.1.1...pi-dump-session@0.2.0) (2026-12-04)
+
+
+### Features
+
+* /dump restarts pi under a launcher so the new session loads updates ([#12](https://github.com/zliu250/pi-extensions/issues/12)) ([1a93569](https://github.com/zliu250/pi-extensions/commit/1a935697587b7a8ed16224e6b60558f2655cf283))
+
 ## [0.1.1](https://github.com/zliu250/pi-extensions/compare/pi-dump-session@0.1.0...pi-dump-session@0.1.1) (2026-08-26)
 
 
